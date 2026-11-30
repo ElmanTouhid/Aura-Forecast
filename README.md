@@ -24,7 +24,8 @@ Many people choose perfume by season: light citrus for summer, rich vanilla and 
 ## 🚀 Features
 
 - 🌡️ **Live weather.** Gets the current temperature, humidity and conditions for your location.
-- 🍂 **Season-based suggestions.** Maps the weather to a season and recommends matching perfumes.
+- 🍂 **Weather-aware suggestions.** Combines several fragrance searches, removes duplicates and favours scents suited to current conditions.
+- 🔄 **Varied recommendations.** Shuffles a broader perfume pool so the same fixed result order is not repeated on every visit.
 - 🔍 **Search.** Finds any perfume by name, note or house.
 - 🎛️ **Filters.** Narrows results by season or scent family.
 - 🧪 **Perfume details.** Shows notes, character and when to wear each scent.
@@ -50,10 +51,12 @@ Both APIs are **free, open and need no API key or sign-up**.
 
 ```
 Aura-Forecast/
-├── index.html    # Page structure
-├── style.css     # Styling
-├── script.js     # App logic, API calls, localStorage
-└── README.md     # Documentation
+├── index.html
+├── css/
+│   └── style.css
+├── js/
+│   └── script.js
+└── README.md
 ```
 
 ## ▶️ Getting Started

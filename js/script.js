@@ -12,11 +12,16 @@ const FAV_KEY = "auraFavourites";
 const DEFAULT_CITY = { name: "Chittagong", country: "Bangladesh", lat: 22.3569, lon: 91.7832 };
 
 const MOOD_QUERIES = {
-  hot: "citrus",
-  rainy: "green",
-  cold: "vanilla",
-  mild: "floral",
+  hot: ["citrus", "aquatic", "fresh", "green"],
+  rainy: ["green", "earthy", "aquatic", "woody"],
+  cold: ["vanilla", "amber", "spicy", "woody"],
+  mild: ["floral", "musk", "aromatic", "citrus"],
 };
+const RECOMMENDATION_LIMIT = 8;
+let auraRequestId = 0;
+let exploreRequestId = 0;
+let weatherRequestId = 0;
+let modalRequestId = 0;
 
 // Wave strength by distance from the hovered card
 const WAVE_LIFT = [-34, -20, -9, -3];
@@ -99,33 +104,32 @@ function describeWeatherCode(code) {
   if (code === 0) return "Clear sky";
   if ([1, 2, 3].includes(code)) return "Partly cloudy";
   if ([45, 48].includes(code)) return "Foggy";
-  if (code >= 51 && code <= 67) return "Rainy";
-  if (code >= 71 && code <= 77) return "Snowy";
-  if (code >= 80 && code <= 82) return "Rain showers";
-  if (code >= 95) return "Thunderstorm";
-  return "Unknown";
+  if ([51, 53, 55, 56, 57, 61, 63, 65, 66, 67].includes(code)) return "Rainy";
+  if ([71, 73, 75, 77, 85, 86].includes(code)) return "Snowy";
+  if ([80, 81, 82].includes(code)) return "Rain showers";
+  if ([95, 96, 99].includes(code)) return "Thunderstorm";
+  return "Cloudy";
 }
-
 function getScene(code) {
   if (code === 0) return "clear";
   if ([1, 2, 3].includes(code)) return "cloudy";
   if ([45, 48].includes(code)) return "fog";
-  if (code >= 71 && code <= 77) return "snow";
-  if (code >= 95) return "storm";
+  if ([71, 73, 75, 77, 85, 86].includes(code)) return "snow";
+  if ([95, 96, 99].includes(code)) return "storm";
   if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return "rainy";
   return "cloudy";
 }
 
 /* ---------- 5. Season Logic ---------- */
 function getMood(temp, code) {
-  const isRainy = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
-  if (isRainy) return { mood: "rainy", label: "Monsoon mood 🌧️", season: "spring" };
+  const isRainy = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || [95, 96, 99].includes(code);
+  const month = new Date().getMonth();
+  const calendarSeason = month >= 8 && month <= 10 ? "autumn" : month >= 11 || month <= 1 ? "winter" : month >= 2 && month <= 4 ? "spring" : "summer";
+  const season = temp >= 28 ? "summer" : temp <= 18 ? "winter" : calendarSeason;
+  if (isRainy) return { mood: "rainy", label: "Monsoon mood 🌧️", season };
   if (temp >= 28) return { mood: "hot", label: "Summer mood ☀️", season: "summer" };
   if (temp <= 18) return { mood: "cold", label: "Winter mood ❄️", season: "winter" };
-
-  const month = new Date().getMonth();
-  const season = month >= 8 && month <= 10 ? "autumn" : "spring";
-  return { mood: "mild", label: season === "autumn" ? "Autumn mood 🍂" : "Spring mood 🌸", season };
+  return { mood: "mild", label: season === "autumn" ? "Autumn mood 🍂" : season === "winter" ? "Winter mood ❄️" : season === "summer" ? "Summer mood ☀️" : "Spring mood 🌸", season };
 }
 
 function applyTheme(mood) {
@@ -135,42 +139,52 @@ function applyTheme(mood) {
 
 /* ---------- 6. Perfume API ---------- */
 function slugFromPage(pageUrl) {
-  return pageUrl ? pageUrl.split("/").filter(Boolean).pop() : "";
+  if (!pageUrl) return "";
+  try { return new URL(pageUrl).pathname.split("/").filter(Boolean).pop() || ""; }
+  catch { return pageUrl.split("/").filter(Boolean).pop() || ""; }
 }
-
-async function searchPerfumes(query) {
-  const res = await fetch(`${SCENTO_BASE}/perfumes?q=${encodeURIComponent(query)}`);
-  if (!res.ok) throw new Error("Could not load perfumes.");
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function shuffle(items) {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [copy[i], copy[j]] = [copy[j], copy[i]]; }
+  return copy;
+}
+async function searchPerfumes(query, continuation = null) {
+  const params = new URLSearchParams({ q: query, kind: "perfume", lang: "en" });
+  if (continuation) params.set("continuation", continuation);
+  const res = await fetch(`${SCENTO_BASE}/search?${params.toString()}`);
+  if (!res.ok) {
+    if (res.status === 429) throw new Error("Scento is receiving too many requests. Please try again shortly.");
+    throw new Error(`Scento search failed (${res.status}). Please try again.`);
+  }
   const data = await res.json();
-  const matches = data.detail?.matches || [];
-  return matches.map((p) => ({
-    slug: slugFromPage(p.page),
-    name: p.name,
-    house: p.house,
-    family: p.family,
-  }));
+  if (data.error?.message) throw new Error(data.error.message);
+  const matches = Array.isArray(data.detail?.matches) ? data.detail.matches : [];
+  const perfumes = matches.filter((p) => p.kind === "perfume" && p.name && p.page).map((p) => ({
+    slug: slugFromPage(p.page), page: p.page, name: p.name, house: p.house || "Unknown house", family: p.family || "",
+  })).filter((p) => p.slug);
+  return { perfumes, continuation: data.continuation || null, total: data.detail?.total ?? perfumes.length };
 }
-
 async function getPerfumeDetails(slug) {
+  if (!slug) throw new Error("This perfume has no valid Scento page.");
   if (detailCache[slug]) return detailCache[slug];
-  const res = await fetch(`${SCENTO_BASE}/perfumes/${slug}`);
-  if (!res.ok) throw new Error("Could not load perfume details.");
+  const res = await fetch(`${SCENTO_BASE}/perfumes/${encodeURIComponent(slug)}?lang=en`);
+  if (!res.ok) throw new Error(`Could not load perfume details (${res.status}).`);
   const data = await res.json();
+  if (data.detail?.found === false) throw new Error("Scento could not find this perfume.");
+  if (!data.detail?.name) throw new Error("Scento returned an incomplete perfume profile.");
   detailCache[slug] = data.detail;
   return data.detail;
 }
-
 async function addSeasons(perfumes) {
-  return Promise.all(
-    perfumes.map(async (p) => {
-      try {
-        const detail = await getPerfumeDetails(p.slug);
-        return { ...p, seasons: detail?.wears?.seasons || [] };
-      } catch {
-        return { ...p, seasons: [] };
-      }
-    })
-  );
+  return Promise.all(perfumes.map(async (perfume) => {
+    try {
+      const detail = await getPerfumeDetails(perfume.slug);
+      return { ...perfume, family: perfume.family || detail.family || "", seasons: Array.isArray(detail.wears?.seasons) ? detail.wears.seasons.map((s) => s.toLowerCase()) : [], detail };
+    } catch { return { ...perfume, seasons: [], detail: null }; }
+  }));
 }
 
 /* ---------- 7. Rendering ---------- */
@@ -181,13 +195,11 @@ function isFavourite(slug) {
 function createCard(perfume, index = 0) {
   const fav = isFavourite(perfume.slug);
   return `
-    <article class="card" data-slug="${perfume.slug}" style="--i:${index}">
-      <button class="fav-btn ${fav ? "active" : ""}" data-slug="${perfume.slug}" aria-label="Toggle favourite">
-        ${fav ? "♥" : "♡"}
-      </button>
-      <h3 class="card__name">${perfume.name}</h3>
-      <p class="card__house">${perfume.house || "Unknown house"}</p>
-      ${perfume.family ? `<span class="card__family">${perfume.family}</span>` : ""}
+    <article class="card" data-slug="${escapeHTML(perfume.slug)}" style="--i:${index}">
+      <button class="fav-btn ${fav ? "active" : ""}" data-slug="${escapeHTML(perfume.slug)}" aria-label="Toggle favourite" aria-pressed="${fav}">${fav ? "♥" : "♡"}</button>
+      <h3 class="card__name">${escapeHTML(perfume.name)}</h3>
+      <p class="card__house">${escapeHTML(perfume.house || "Unknown house")}</p>
+      ${perfume.family ? `<span class="card__family">${escapeHTML(perfume.family)}</span>` : ""}
     </article>
   `;
 }
@@ -287,30 +299,36 @@ function setupWave(grid) {
 
 /* ---------- 10. Perfume Pop-up ---------- */
 async function openModal(slug) {
+  const requestId = ++modalRequestId;
   modal.classList.remove("hidden", "closing");
-  showLoading(modalBody, "Loading perfume...");
+  showLoading(modalBody, "Loading perfume details...");
   try {
     const p = await getPerfumeDetails(slug);
-    const notes = (p.notes || []).map((n) => `<span class="note">${n}</span>`).join("");
-    const seasons = p.wears?.seasons?.join(", ") || "Any season";
-    const hours = p.wears?.hours?.join(", ") || "Any time";
-
+    if (requestId !== modalRequestId) return;
+    const pyramid = p.pyramid || {};
+    const notes = [...new Set([...(p.notes || []), ...(p.pyramid ? [...(pyramid.top || []), ...(pyramid.heart || []), ...(pyramid.base || [])] : [])])];
+    const noteMarkup = notes.length ? notes.map((n) => `<span class="note">${escapeHTML(n)}</span>`).join("") : "<span class=\"note\">Notes not listed</span>";
+    const pyramidMarkup = p.pyramid ? ["top","heart","base"].map((tier) => {
+      const values = Array.isArray(pyramid[tier]) ? pyramid[tier] : [];
+      return values.length ? `<p><strong>${tier[0].toUpperCase()+tier.slice(1)}:</strong> ${values.map(escapeHTML).join(", ")}</p>` : "";
+    }).join("") : "";
     modalBody.className = "";
     modalBody.innerHTML = `
-      <h3>${p.name}</h3>
-      <p class="card__house">${p.house || ""}${p.concentration ? " · " + p.concentration : ""}</p>
-      <div class="notes">${notes}</div>
-      <p>${p.character || ""}</p>
-      <p style="margin-top:1rem"><strong>Best seasons:</strong> ${seasons}</p>
-      <p><strong>Best time:</strong> ${hours}</p>
+      <h3>${escapeHTML(p.name)}</h3>
+      <p class="card__house">${escapeHTML(p.house || "")}${p.concentration ? " · " + escapeHTML(p.concentration) : ""}</p>
+      <div class="notes">${noteMarkup}</div>
+      <p>${escapeHTML(p.character || "")}</p>
+      ${pyramidMarkup}
+      <p style="margin-top:1rem"><strong>Best seasons:</strong> ${escapeHTML(p.wears?.seasons?.join(", ") || "Not specified")}</p>
+      <p><strong>Best time:</strong> ${escapeHTML(p.wears?.hours?.join(", ") || "Not specified")}</p>
+      <p class="card__house" style="margin-top:1rem">Fragrance profile by Scento.</p>
     `;
-  } catch (err) {
-    showError(modalBody, err.message);
-  }
+  } catch (err) { if (requestId === modalRequestId) showError(modalBody, err.message); }
 }
 
 function closeModal() {
   if (modal.classList.contains("hidden") || modal.classList.contains("closing")) return;
+  modalRequestId++;
   modal.classList.add("closing");
   setTimeout(() => {
     modal.classList.add("hidden");
@@ -321,9 +339,11 @@ function closeModal() {
 
 /* ---------- 11. Main Flows ---------- */
 async function loadWeatherAndAura(city) {
+  const requestId = ++weatherRequestId;
   showLoading(weatherStatus, "Checking the sky...");
   try {
     const current = await getWeather(city.lat, city.lon);
+    if (requestId !== weatherRequestId) return;
     clearStatus(weatherStatus);
 
     const temp = Math.round(current.temperature_2m);
@@ -340,58 +360,61 @@ async function loadWeatherAndAura(city) {
 
     loadAura(mood, season);
   } catch (err) {
-    showError(weatherStatus, err.message);
+    if (requestId === weatherRequestId) showError(weatherStatus, err.message);
   }
 }
 
 async function loadAura(mood, season) {
+  const requestId = ++auraRequestId;
   auraGrid.innerHTML = "";
-  showLoading(auraStatus, "Finding your aura...");
+  showLoading(auraStatus, "Finding fresh fragrance matches...");
   try {
-    const perfumes = await searchPerfumes(MOOD_QUERIES[mood]);
-    const withSeasons = await addSeasons(perfumes);
-    const matching = withSeasons.filter((p) => p.seasons.includes(season));
-    const picks = matching.length > 0 ? matching : withSeasons;
-
-    if (picks.length === 0) {
-      showEmpty(auraStatus, "No suggestions for this weather right now.");
-      return;
-    }
+    const queries = shuffle(MOOD_QUERIES[mood] || MOOD_QUERIES.mild).slice(0, 3);
+    const batches = await Promise.all(queries.map((q) => searchPerfumes(q)));
+    if (requestId !== auraRequestId) return;
+    const unique = new Map();
+    batches.flatMap((batch) => batch.perfumes).forEach((p) => { if (!unique.has(p.slug)) unique.set(p.slug, p); });
+    const candidates = shuffle([...unique.values()]);
+    if (!candidates.length) { showEmpty(auraStatus, "Scento returned no matching perfumes. Try Explore or refresh in a moment."); return; }
+    const enriched = await addSeasons(candidates.slice(0, 14));
+    if (requestId !== auraRequestId) return;
+    const seasonal = enriched.filter((p) => p.seasons.includes(season));
+    const pool = seasonal.length >= 4 ? seasonal : enriched;
     clearStatus(auraStatus);
-    renderGrid(auraGrid, picks.slice(0, 8));
-  } catch (err) {
-    showError(auraStatus, err.message);
-  }
+    renderGrid(auraGrid, shuffle(pool).slice(0, RECOMMENDATION_LIMIT));
+  } catch (err) { if (requestId === auraRequestId) showError(auraStatus, err.message); }
 }
 
 async function handleExploreSearch(query) {
+  const requestId = ++exploreRequestId;
   exploreGrid.innerHTML = "";
   showLoading(exploreStatus, `Searching for "${query}"...`);
   try {
-    const perfumes = await searchPerfumes(query);
-    if (perfumes.length === 0) {
-      exploreResults = [];
-      showEmpty(exploreStatus, `No perfumes found for "${query}".`);
-      return;
+    const first = await searchPerfumes(query);
+    if (requestId !== exploreRequestId) return;
+    let results = [...first.perfumes];
+    if (first.continuation) {
+      const next = await searchPerfumes(query, first.continuation);
+      results = results.concat(next.perfumes);
     }
-    exploreResults = await addSeasons(perfumes);
+    const unique = [...new Map(results.map((p) => [p.slug,p])).values()];
+    if (!unique.length) { exploreResults = []; showEmpty(exploreStatus, `No perfumes found for "${query}". Try a perfume, house or note.`); return; }
+    exploreResults = await addSeasons(unique);
+    if (requestId !== exploreRequestId) return;
     renderExplore();
-  } catch (err) {
-    showError(exploreStatus, err.message);
-  }
+  } catch (err) { if (requestId === exploreRequestId) showError(exploreStatus, err.message); }
 }
 
 /* ---------- 12. Local Storage ---------- */
 function loadFavourites() {
   try {
-    return JSON.parse(localStorage.getItem(FAV_KEY)) || [];
-  } catch {
-    return [];
-  }
+    const saved = JSON.parse(localStorage.getItem(FAV_KEY));
+    return Array.isArray(saved) ? saved.filter((p) => p && p.slug && p.name) : [];
+  } catch { return []; }
 }
-
 function saveFavourites() {
-  localStorage.setItem(FAV_KEY, JSON.stringify(favourites));
+  try { localStorage.setItem(FAV_KEY, JSON.stringify(favourites)); }
+  catch { showError(favouritesStatus, "Your browser could not save favourites. Check its storage settings."); }
 }
 
 function toggleFavourite(slug) {
@@ -425,7 +448,7 @@ cityForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const name = cityInput.value.trim();
   if (!name) return;
-
+  ++weatherRequestId;
   showLoading(weatherStatus, `Finding ${name}...`);
   try {
     const city = await getCityCoords(name);
@@ -471,13 +494,15 @@ document.addEventListener("click", (e) => {
   if (card) openModal(card.dataset.slug);
 });
 
-// Pop-up shrinks away when the mouse leaves it
-modalContent.addEventListener("mouseleave", closeModal);
+// Keep details open until the user closes the dialog.
 modalClose.addEventListener("click", closeModal);
 modalOverlay.addEventListener("click", closeModal);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeModal();
 });
+modal.setAttribute("role", "dialog");
+modal.setAttribute("aria-modal", "true");
+modal.setAttribute("aria-label", "Perfume details");
 
 /* ---------- 14. Start ---------- */
 document.querySelectorAll(".split-text").forEach(splitLetters);
